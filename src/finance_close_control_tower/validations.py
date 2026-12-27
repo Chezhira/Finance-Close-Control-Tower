@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
 
 import pandas as pd
 
@@ -48,9 +49,35 @@ def validate_trial_balance(
     grouped = trial_balance.groupby(["entity", "period"], dropna=False)
 
     for (entity, period), frame in grouped:
-        debit_total = _as_number(frame["debit"]).sum()
-        credit_total = _as_number(frame["credit"]).sum()
-        imbalance = round(float(debit_total - credit_total), 2)
+        invalid = 0
+        difference = Decimal(0)
+        for debit, credit in frame[["debit", "credit"]].itertuples(index=False, name=None):
+            try:
+                dr, cr = Decimal(str(debit)), Decimal(str(credit))
+            except InvalidOperation:
+                invalid += 1
+                continue
+            if not all(
+                v.is_finite() and v.adjusted() <= 18 and v.as_tuple().exponent >= -2
+                for v in (dr, cr)
+            ):
+                invalid += 1
+                continue
+            difference += dr - cr
+        if invalid:
+            results.append(
+                ValidationResult(
+                    rule_id="TB_INVALID_AMOUNT",
+                    process_area="trial_balance",
+                    severity="critical",
+                    entity=str(entity),
+                    period=str(period),
+                    source_rows=invalid,
+                    message="Invalid debit or credit. Correct rejected rows before balancing.",
+                )
+            )
+            continue
+        imbalance = float(difference)
         if abs(imbalance) > config.tb_tolerance:
             results.append(
                 ValidationResult(
